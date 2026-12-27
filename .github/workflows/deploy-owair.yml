@@ -1,0 +1,68 @@
+name: Deploy owair Cloud Mail
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_ACCOUNT_ID: e7932e71d17fe5016db5d216e93e059b
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      JWT_SECRET: ${{ secrets.JWT_SECRET }}
+      ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install backend dependencies
+        run: pnpm --dir mail-worker install --frozen-lockfile
+      - name: Install frontend dependencies
+        run: pnpm --dir mail-vue install --frozen-lockfile
+      - name: Build frontend
+        run: pnpm --dir mail-vue run build
+      - name: Configure and deploy Worker
+        working-directory: mail-worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > wrangler.owair.toml <<'CONFIG'
+          name = "cloud-mail-owair"
+          main = "src/index.js"
+          compatibility_date = "2025-06-04"
+          [[d1_databases]]
+          binding = "db"
+          database_name = "cloud-mail-owair"
+          database_id = "1d26b6d4-51fd-4e5d-a89e-27881e4a0dd0"
+          [[kv_namespaces]]
+          binding = "kv"
+          id = "7ae052def9854e648504d241937cfe91"
+          [[r2_buckets]]
+          binding = "r2"
+          bucket_name = "cloud-mail-owair-attachments"
+          [ai]
+          binding = "ai"
+          [assets]
+          binding = "assets"
+          directory = "./dist"
+          not_found_handling = "single-page-application"
+          run_worker_first = ["/api/*", "/oss/*", "/static/*", "/attachments/*", "/proxy", "/realtime"]
+          [triggers]
+          crons = ["0 * * * *"]
+          [[durable_objects.bindings]]
+          name = "ws"
+          class_name = "MailHub"
+          [[migrations]]
+          tag = "v1"
+          new_sqlite_classes = ["MailHub"]
+          [vars]
+          domain = ["owair.com"]
+          admin = "me@owair.com"
+          CONFIG
+          node -e 'require("fs").writeFileSync("secrets.json", JSON.stringify({jwt_secret:process.env.JWT_SECRET,password:process.env.ADMIN_PASSWORD}),{mode:0o600})'
+          pnpm exec wrangler deploy --config wrangler.owair.toml --secrets-file secrets.json
